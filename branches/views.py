@@ -22,6 +22,9 @@ from accounts.permissions import (
     IsSubscriptionActiveOrReadOnly,
 )
 
+from audit_logs.models import AuditLog
+from audit_logs.services import create_audit_log
+
 
 # -----------------------------------------------------------#
 # Get Current Active Subscription
@@ -63,161 +66,6 @@ def get_trial_selection_subscription(retailer):
         .order_by("-created_at")
         .first()
     )
-
-
-# -----------------------------------------------------------#
-# Create Branch
-# -----------------------------------------------------------#
-
-# class CreateBranchView(APIView):
-
-#     permission_classes = [
-#         IsRetailerAdmin,
-#         IsSubscriptionActiveOrReadOnly,
-#     ]
-
-#     def post(self, request):
-
-#         retailer = request.user.retailer
-
-#         # -----------------------------------------------------------#
-#         # Validate Retailer
-#         # -----------------------------------------------------------#
-
-#         if retailer is None:
-#             return Response(
-#                 {"error": "Your account is not linked to a retailer."},
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         if not retailer.is_active:
-#             return Response(
-#                 {"error": "Your retailer account is inactive."},
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Check Subscription State
-#         # -----------------------------------------------------------#
-
-#         subscription = get_current_subscription(retailer)
-#         trial_selection = get_trial_selection_subscription(retailer)
-
-#         # Allow branch setup before the trial starts.
-#         # Branch limits will be enforced after trial selection.
-#         if trial_selection is not None:
-#             serializer = BranchCreateSerializer(data=request.data)
-
-#             if not serializer.is_valid():
-#                 return Response(
-#                     serializer.errors,
-#                     status=status.HTTP_400_BAD_REQUEST,
-#                 )
-
-#             branch = serializer.save(retailer=retailer)
-
-#             return Response(
-#                 {
-#                     "message": (
-#                         "Branch created successfully. Select one branch "
-#                         "to activate your 15-day Free Trial."
-#                     ),
-#                     "branch": {
-#                         "id": branch.id,
-#                         "name": branch.name,
-#                         "address": branch.address,
-#                         "phone": branch.phone,
-#                         "is_active": branch.is_active,
-#                     },
-#                 },
-#                 status=status.HTTP_201_CREATED,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Require an Active Subscription
-#         # -----------------------------------------------------------#
-
-#         if subscription is None:
-#             return Response(
-#                 {
-#                     "error": (
-#                         "You do not have an active subscription or a "
-#                         "Free Trial awaiting branch selection. "
-#                         "Please activate a trial or obtain a paid plan."
-#                     )
-#                 },
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Prevent Additional Branches During the Trial
-#         # -----------------------------------------------------------#
-
-#         if subscription.plan.is_trial:
-#             return Response(
-#                 {
-#                     "error": (
-#                         "Additional branches cannot be created during "
-#                         "the Free Trial. Upgrade to a paid plan first."
-#                     )
-#                 },
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Enforce Paid Plan Branch Limit
-#         # -----------------------------------------------------------#
-
-#         active_branch_count = Branch.objects.filter(
-#             retailer=retailer,
-#             is_active=True,
-#         ).count()
-
-#         if active_branch_count >= subscription.plan.max_branches:
-#             return Response(
-#                 {
-#                     "error": "Your subscription branch limit has been reached.",
-#                     "branch_limit": subscription.plan.max_branches,
-#                     "active_branches": active_branch_count,
-#                 },
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Validate Branch Data
-#         # -----------------------------------------------------------#
-
-#         serializer = BranchCreateSerializer(data=request.data)
-
-#         if not serializer.is_valid():
-#             return Response(
-#                 serializer.errors,
-#                 status=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         # -----------------------------------------------------------#
-#         # Save New Branch
-#         # -----------------------------------------------------------#
-
-#         branch = serializer.save(retailer=retailer)
-
-#         return Response(
-#             {
-#                 "message": "Branch created successfully.",
-#                 "branch": {
-#                     "id": branch.id,
-#                     "name": branch.name,
-#                     "address": branch.address,
-#                     "phone": branch.phone,
-#                     "is_active": branch.is_active,
-#                     "retailer": {
-#                         "id": retailer.id,
-#                         "name": retailer.name,
-#                     },
-#                 },
-#             },
-#             status=status.HTTP_201_CREATED,
-#         )
 
 
 # -----------------------------------------------------------#
@@ -285,6 +133,22 @@ class CreateBranchView(APIView):
                 )
 
             branch = serializer.save(retailer=retailer)
+            create_audit_log(
+                module=AuditLog.Module.BRANCHES,
+                user=request.user,
+                action=AuditLog.Action.CREATE,
+                object_id=branch.id,
+                object_name=branch.name,
+                retailer=retailer,
+                branch=branch,
+                new_values={
+                    "name": branch.name,
+                    "address": branch.address,
+                    "phone": branch.phone,
+                    "is_active": branch.is_active,
+                },
+                description="Branch created during Free Trial selection.",
+            )
 
             return Response(
                 {
@@ -369,6 +233,23 @@ class CreateBranchView(APIView):
         # -----------------------------------------------------------#
 
         branch = serializer.save(retailer=retailer)
+
+        create_audit_log(
+            module=AuditLog.Module.BRANCHES,
+            user=request.user,
+            action=AuditLog.Action.CREATE,
+            object_id=branch.id,
+            object_name=branch.name,
+            retailer=retailer,
+            branch=branch,
+            new_values={
+                "name": branch.name,
+                "address": branch.address,
+                "phone": branch.phone,
+                "is_active": branch.is_active,
+            },
+            description="Branch created successfully.",
+        )
 
         return Response(
             {
@@ -471,7 +352,32 @@ class BranchUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        old_values = {
+            "name": branch.name,
+            "address": branch.address,
+            "phone": branch.phone,
+            "is_active": branch.is_active,
+        }
+
         branch = serializer.save()
+
+        create_audit_log(
+            module=AuditLog.Module.BRANCHES,
+            user=request.user,
+            action=AuditLog.Action.UPDATE,
+            object_id=branch.id,
+            object_name=branch.name,
+            retailer=retailer,
+            branch=branch,
+            old_values=old_values,
+            new_values={
+                "name": branch.name,
+                "address": branch.address,
+                "phone": branch.phone,
+                "is_active": branch.is_active,
+            },
+            description="Branch details updated.",
+        )
 
         return Response(
             {
@@ -557,7 +463,24 @@ class BranchStatusView(APIView):
 
             # During setup, branches may be prepared for trial selection.
             if trial_selection is not None:
+                old_is_active = branch.is_active
                 branch = serializer.save()
+                create_audit_log(
+                    module=AuditLog.Module.BRANCHES,
+                    user=request.user,
+                    action=AuditLog.Action.ACTIVATE,
+                    object_id=branch.id,
+                    object_name=branch.name,
+                    retailer=retailer,
+                    branch=branch,
+                    old_values={
+                        "is_active": old_is_active,
+                    },
+                    new_values={
+                        "is_active": branch.is_active,
+                    },
+                    description="Branch activated for Free Trial setup.",
+                )
 
                 return Response(
                     {
@@ -598,12 +521,42 @@ class BranchStatusView(APIView):
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
-
         # -----------------------------------------------------------#
         # Save Branch Status
         # -----------------------------------------------------------#
 
+        old_is_active = branch.is_active
+
         branch = serializer.save()
+
+        if old_is_active != branch.is_active:
+
+            action = (
+                AuditLog.Action.ACTIVATE
+                if branch.is_active
+                else AuditLog.Action.DEACTIVATE
+            )
+
+            create_audit_log(
+                module=AuditLog.Module.BRANCHES,
+                user=request.user,
+                action=action,
+                object_id=branch.id,
+                object_name=branch.name,
+                retailer=retailer,
+                branch=branch,
+                old_values={
+                    "is_active": old_is_active,
+                },
+                new_values={
+                    "is_active": branch.is_active,
+                },
+                description=(
+                    "Branch activated."
+                    if branch.is_active
+                    else "Branch deactivated."
+                ),
+            )
 
         return Response(
             {
@@ -650,7 +603,23 @@ class BranchDeleteView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        branch_id_value = branch.id
+        branch_name = branch.name
+
         branch.delete()
+
+        create_audit_log(
+            module=AuditLog.Module.BRANCHES,
+            user=request.user,
+            action=AuditLog.Action.DELETE,
+            object_id=branch_id_value,
+            object_name=branch_name,
+            retailer=retailer,
+            old_values={
+                "name": branch_name,
+            },
+            description="Branch permanently deleted.",
+        )
 
         return Response(
             {"message": "Branch deleted successfully."},

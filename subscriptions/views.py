@@ -1,7 +1,7 @@
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Imports
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 import calendar
 from datetime import timedelta
@@ -24,10 +24,13 @@ from .serializers import (
     SubscriptionSerializer,
 )
 
+from audit_logs.models import AuditLog
+from audit_logs.services import create_audit_log
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Subscription Date Helper
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
+
 
 def calculate_subscription_end_date(start_date, plan):
     """
@@ -72,9 +75,9 @@ def calculate_subscription_end_date(start_date, plan):
     return anniversary_date - timedelta(days=1)
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Plan List and Create
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class PlanListCreateView(generics.ListCreateAPIView):
 
@@ -97,10 +100,24 @@ class PlanListCreateView(generics.ListCreateAPIView):
 
         return [IsAuthenticated()]
 
+    def perform_create(self, serializer):
 
-#-----------------------------------------------------------#
+        plan = serializer.save()
+
+        create_audit_log(
+            module=AuditLog.Module.SUBSCRIPTIONS,
+            user=self.request.user,
+            action=AuditLog.Action.CREATE,
+            object_id=plan.id,
+            object_name=plan.name,
+            new_values=dict(self.get_serializer(plan).data),
+            description="Subscription plan created.",
+        )
+
+
+# -----------------------------------------------------------#
 # Plan Detail
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class PlanDetailView(generics.RetrieveUpdateAPIView):
 
@@ -108,10 +125,31 @@ class PlanDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = PlanSerializer
     permission_classes = [IsPlatformOwner]
 
+    def perform_update(self, serializer):
 
-#-----------------------------------------------------------#
+        plan = serializer.instance
+
+        old_values = dict(self.get_serializer(plan).data)
+
+        plan = serializer.save()
+
+        new_values = dict(self.get_serializer(plan).data)
+
+        create_audit_log(
+            module=AuditLog.Module.SUBSCRIPTIONS,
+            user=self.request.user,
+            action=AuditLog.Action.UPDATE,
+            object_id=plan.id,
+            object_name=plan.name,
+            old_values=old_values,
+            new_values=new_values,
+            description="Subscription plan details updated.",
+        )
+
+
+# -----------------------------------------------------------#
 # Plan Status
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class PlanStatusView(generics.UpdateAPIView):
 
@@ -121,10 +159,44 @@ class PlanStatusView(generics.UpdateAPIView):
 
     http_method_names = ["patch", "options", "head"]
 
+    def perform_update(self, serializer):
 
-#-----------------------------------------------------------#
+        plan = serializer.instance
+        old_is_active = plan.is_active
+
+        plan = serializer.save()
+
+        if old_is_active != plan.is_active:
+
+            action = (
+                AuditLog.Action.ACTIVATE
+                if plan.is_active
+                else AuditLog.Action.DEACTIVATE
+            )
+
+            create_audit_log(
+                module=AuditLog.Module.SUBSCRIPTIONS,
+                user=self.request.user,
+                action=action,
+                object_id=plan.id,
+                object_name=plan.name,
+                old_values={
+                    "is_active": old_is_active,
+                },
+                new_values={
+                    "is_active": plan.is_active,
+                },
+                description=(
+                    "Subscription plan activated."
+                    if plan.is_active
+                    else "Subscription plan deactivated."
+                ),
+            )
+
+
+# -----------------------------------------------------------#
 # Subscription List and Create
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class SubscriptionListCreateView(generics.ListCreateAPIView):
 
@@ -154,9 +226,9 @@ class SubscriptionListCreateView(generics.ListCreateAPIView):
         return queryset.none()
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Subscription Detail
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class SubscriptionDetailView(generics.RetrieveAPIView):
 
@@ -186,10 +258,9 @@ class SubscriptionDetailView(generics.RetrieveAPIView):
         return queryset.none()
 
 
-
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Assign, Upgrade, or Downgrade Subscription Plan
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class ChangeSubscriptionPlanView(APIView):
 
@@ -198,9 +269,9 @@ class ChangeSubscriptionPlanView(APIView):
     @transaction.atomic
     def post(self, request):
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Validate Request Data
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         retailer_id = request.data.get("retailer_id")
         plan_id = request.data.get("plan_id")
@@ -229,9 +300,9 @@ class ChangeSubscriptionPlanView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Find Retailer and Selected Plan
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         from retailers.models import Retailer
 
@@ -308,9 +379,9 @@ class ChangeSubscriptionPlanView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Lock and Find the Current Active Subscription
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         today = timezone.localdate()
 
@@ -346,9 +417,9 @@ class ChangeSubscriptionPlanView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Calculate New Subscription Dates
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         if (
             current_subscription is not None
@@ -372,9 +443,9 @@ class ChangeSubscriptionPlanView(APIView):
         else:
             new_status = Subscription.Status.ACTIVE
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Determine History Action
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         previous_plan = (
             current_subscription.plan
@@ -391,9 +462,9 @@ class ChangeSubscriptionPlanView(APIView):
         else:
             action = SubscriptionHistory.Action.ASSIGNED
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Create New Subscription
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         new_subscription = Subscription.objects.create(
             retailer=retailer,
@@ -403,9 +474,9 @@ class ChangeSubscriptionPlanView(APIView):
             status=new_status,
         )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Record Subscription History
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         SubscriptionHistory.objects.create(
             subscription=new_subscription,
@@ -428,9 +499,31 @@ class ChangeSubscriptionPlanView(APIView):
             action=action,
         )
 
-        #-----------------------------------------------------------#
+        create_audit_log(
+            module=AuditLog.Module.SUBSCRIPTIONS,
+            user=request.user,
+            action=AuditLog.Action.CREATE,
+            object_id=new_subscription.id,
+            object_name=f"{retailer.name} - {plan.name}",
+            retailer=retailer,
+            new_values={
+                "plan": plan.name,
+                "previous_plan": (
+                    previous_plan.name
+                    if previous_plan is not None
+                    else None
+                ),
+                "start_date": str(new_start_date),
+                "end_date": str(new_end_date),
+                "status": new_status,
+                "history_action": action,
+            },
+            description=f"Subscription {action.lower()} successfully.",
+        )
+
+        # -----------------------------------------------------------#
         # Return Response
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         return Response(
             {
@@ -458,10 +551,9 @@ class ChangeSubscriptionPlanView(APIView):
         )
 
 
-
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Select Branch and Activate Free Trial
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 
 class TrialBranchSelectionView(APIView):
 
@@ -472,9 +564,9 @@ class TrialBranchSelectionView(APIView):
 
         user = request.user
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Validate Retailer Admin
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         if (
             user.role != "RETAILER_ADMIN"
@@ -490,9 +582,9 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Validate Branch ID
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         branch_id = request.data.get("branch_id")
 
@@ -510,9 +602,9 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Find Branch Belonging to This Retailer
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         branch = Branch.objects.filter(
             id=branch_id,
@@ -532,9 +624,9 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Find Trial Awaiting Branch Selection
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         subscription = (
             Subscription.objects.select_for_update()
@@ -559,9 +651,9 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Validate Trial Plan and Retailer
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         if (
             not subscription.plan.is_active
@@ -590,9 +682,9 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Enforce One Trial Branch
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         active_branches = Branch.objects.filter(
             retailer_id=user.retailer_id,
@@ -611,9 +703,24 @@ class TrialBranchSelectionView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
         # Activate the 15-Day Trial
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
+
+        old_values = {
+            "status": subscription.status,
+            "start_date": (
+                str(subscription.start_date)
+                if subscription.start_date
+                else None
+            ),
+            "end_date": (
+                str(subscription.end_date)
+                if subscription.end_date
+                else None
+            ),
+            "trial_branch_id": subscription.trial_branch_id,
+        }
 
         start_date = timezone.localdate()
 
@@ -637,9 +744,27 @@ class TrialBranchSelectionView(APIView):
             ]
         )
 
-        #-----------------------------------------------------------#
+        create_audit_log(
+            module=AuditLog.Module.SUBSCRIPTIONS,
+            user=request.user,
+            action=AuditLog.Action.ACTIVATE,
+            object_id=subscription.id,
+            object_name=f"{subscription.retailer.name} - Free Trial",
+            retailer=subscription.retailer,
+            branch=branch,
+            old_values=old_values,
+            new_values={
+                "status": subscription.status,
+                "start_date": str(subscription.start_date),
+                "end_date": str(subscription.end_date),
+                "trial_branch_id": subscription.trial_branch_id,
+            },
+            description="Free Trial activated after branch selection.",
+        )
+
+        # -----------------------------------------------------------#
         # Return Activated Trial Details
-        #-----------------------------------------------------------#
+        # -----------------------------------------------------------#
 
         return Response(
             {

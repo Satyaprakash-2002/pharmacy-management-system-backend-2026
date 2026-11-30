@@ -10,6 +10,9 @@ from .serializers import RetailerCreateSerializer
 from accounts.permissions import IsPlatformOwner
 from .models import Retailer
 
+from audit_logs.services import create_audit_log
+from audit_logs.models import AuditLog
+
 
 # -----------------------------------------------------------#
 # Create Retailer
@@ -35,6 +38,69 @@ class RetailerCreateView(APIView):
             default_branch = result["default_branch"]
             subscription = result["subscription"]
             plan = subscription.plan
+
+            # Audit Log: Retailer Created
+            create_audit_log(
+                module="retailers",
+                user=request.user,
+                action=AuditLog.Action.CREATE,
+                object_id=retailer.id,
+                object_name=retailer.name,
+                retailer=retailer,
+                description="Retailer created by Platform Owner.",
+            )
+
+            # Audit Log: Retailer Admin Created
+            create_audit_log(
+                module="accounts",
+                user=request.user,
+                action=AuditLog.Action.CREATE,
+                object_id=super_admin.id,
+                object_name=super_admin.username,
+                retailer=retailer,
+                branch=default_branch,
+                new_values={
+                    "username": super_admin.username,
+                    "email": super_admin.email,
+                    "role": super_admin.role,
+                },
+                description="Retailer Admin created during retailer registration.",
+            )
+
+            # Audit Log: Default Branch Created
+            create_audit_log(
+                module="branches",
+                user=request.user,
+                action=AuditLog.Action.CREATE,
+                object_id=default_branch.id,
+                object_name=default_branch.name,
+                retailer=retailer,
+                branch=default_branch,
+                new_values={
+                    "name": default_branch.name,
+                    "address": default_branch.address,
+                    "phone": default_branch.phone,
+                },
+                description="Default branch created during retailer registration.",
+            )
+
+            # Audit Log: Subscription Created
+            create_audit_log(
+                module="subscriptions",
+                user=request.user,
+                action=AuditLog.Action.CREATE,
+                object_id=subscription.id,
+                object_name=subscription.plan.name,
+                retailer=retailer,
+                branch=default_branch,
+                new_values={
+                    "plan_name": subscription.plan.name,
+                    "status": subscription.status,
+                    "start_date": str(subscription.start_date),
+                    "end_date": str(subscription.end_date),
+                },
+                description="Subscription created during retailer registration.",
+            )
 
             return Response(
                 {

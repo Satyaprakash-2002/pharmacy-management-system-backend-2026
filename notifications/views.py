@@ -9,12 +9,14 @@ from django.shortcuts import get_object_or_404
 
 # Local App Imports
 from accounts.permissions import IsPlatformOwner
+from audit_logs.models import AuditLog
+from audit_logs.services import create_audit_log
 from .models import Notification
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Get All Notifications API
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 class NotificationListAPIView(APIView):
 
     permission_classes = [IsPlatformOwner]
@@ -44,9 +46,9 @@ class NotificationListAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Get Unread Notification Count API
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 class UnreadNotificationCountAPIView(APIView):
 
     permission_classes = [IsPlatformOwner]
@@ -64,9 +66,9 @@ class UnreadNotificationCountAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Mark Single Notification as Read API
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 class MarkNotificationAsReadAPIView(APIView):
 
     permission_classes = [IsPlatformOwner]
@@ -79,8 +81,26 @@ class MarkNotificationAsReadAPIView(APIView):
             recipient=request.user
         )
 
+        old_is_read = notification.is_read
         notification.is_read = True
         notification.save(update_fields=["is_read"])
+
+        if not old_is_read:
+
+            create_audit_log(
+                module=AuditLog.Module.NOTIFICATIONS,
+                user=request.user,
+                action=AuditLog.Action.READ,
+                object_id=notification.id,
+                object_name=notification.title,
+                old_values={
+                    "is_read": old_is_read,
+                },
+                new_values={
+                    "is_read": notification.is_read,
+                },
+                description="Notification marked as read.",
+            )
 
         return Response({
             "success": True,
@@ -90,19 +110,40 @@ class MarkNotificationAsReadAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 # Mark All Notifications as Read API
-#-----------------------------------------------------------#
+# -----------------------------------------------------------#
 class MarkAllNotificationsAsReadAPIView(APIView):
 
     permission_classes = [IsPlatformOwner]
 
     def patch(self, request):
 
-        updated_count = Notification.objects.filter(
+        unread_notifications = Notification.objects.filter(
             recipient=request.user,
             is_read=False
-        ).update(is_read=True)
+        )
+
+        notifications = list(unread_notifications)
+
+        updated_count = unread_notifications.update(is_read=True)
+
+        for notification in notifications:
+
+            create_audit_log(
+                module=AuditLog.Module.NOTIFICATIONS,
+                user=request.user,
+                action=AuditLog.Action.READ,
+                object_id=notification.id,
+                object_name=notification.title,
+                old_values={
+                    "is_read": False,
+                },
+                new_values={
+                    "is_read": True,
+                },
+                description="Notification marked as read.",
+            )
 
         return Response({
             "success": True,
