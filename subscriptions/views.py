@@ -13,15 +13,17 @@ from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.parsers import MultiPartParser, FormParser
 
 from accounts.permissions import IsPlatformOwner
 from branches.models import Branch
 
-from .models import Plan, Subscription, SubscriptionHistory
+from .models import Plan, Subscription, SubscriptionHistory, Payment
 from .serializers import (
     PlanSerializer,
     PlanStatusSerializer,
     SubscriptionSerializer,
+    PaymentSerializer,
 )
 
 from audit_logs.models import AuditLog
@@ -275,13 +277,14 @@ class ChangeSubscriptionPlanView(APIView):
 
         retailer_id = request.data.get("retailer_id")
         plan_id = request.data.get("plan_id")
+        payment_id = request.data.get("payment_id")
         notes = request.data.get("notes", "")
 
-        if not retailer_id or not plan_id:
+        if not retailer_id or not plan_id or not payment_id:
             return Response(
                 {
                     "error": (
-                        "Both retailer_id and plan_id are required."
+                        "retailer_id, plan_id, and payment_id are required."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -290,11 +293,13 @@ class ChangeSubscriptionPlanView(APIView):
         try:
             retailer_id = int(retailer_id)
             plan_id = int(plan_id)
+            payment_id = int(payment_id)
         except (TypeError, ValueError):
             return Response(
                 {
                     "error": (
-                        "retailer_id and plan_id must be valid IDs."
+                        "retailer_id, plan_id, and payment_id "
+                        "must be valid IDs."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -376,6 +381,49 @@ class ChangeSubscriptionPlanView(APIView):
         if plan.price <= 0:
             return Response(
                 {"error": "Paid plans must have a price greater than ₹0."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # -----------------------------------------------------------#
+        # Validate Verified Payment
+        # -----------------------------------------------------------#
+
+        payment = Payment.objects.select_for_update().filter(
+            id=payment_id,
+        ).first()
+
+        if payment is None:
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if payment.retailer_id != retailer.id:
+            return Response(
+                {"error": "This payment does not belong to the selected retailer."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if payment.status != Payment.Status.VERIFIED:
+            return Response(
+                {"error": "Only verified payments can be used for subscription assignment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if payment.amount != plan.price:
+            return Response(
+                {
+                    "error": (
+                        f"Payment amount must exactly match "
+                        f"the selected plan price of ₹{plan.price}."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if payment.subscription_id is not None:
+            return Response(
+                {"error": "This payment has already been used for another subscription."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -475,6 +523,12 @@ class ChangeSubscriptionPlanView(APIView):
         )
 
         # -----------------------------------------------------------#
+        # Link Verified Payment to New Subscription
+        # -----------------------------------------------------------#
+        payment.subscription = new_subscription
+        payment.save(update_fields=["subscription", "updated_at"])
+
+        # -----------------------------------------------------------#
         # Record Subscription History
         # -----------------------------------------------------------#
 
@@ -519,6 +573,25 @@ class ChangeSubscriptionPlanView(APIView):
                 "history_action": action,
             },
             description=f"Subscription {action.lower()} successfully.",
+        )
+
+        # -----------------------------------------------------------#
+        # Record Payment Linking in Audit Log
+        # -----------------------------------------------------------#
+
+        create_audit_log(
+            module=AuditLog.Module.PAYMENTS,
+            user=request.user,
+            action=AuditLog.Action.UPDATE,
+            object_id=payment.id,
+            object_name=f"{retailer.name} - Payment ₹{payment.amount}",
+            retailer=retailer,
+            new_values={
+                "subscription_id": new_subscription.id,
+                "subscription_plan": plan.name,
+                "payment_status": payment.status,
+            },
+            description="Verified payment linked to subscription successfully.",
         )
 
         # -----------------------------------------------------------#
@@ -779,6 +852,269 @@ class TrialBranchSelectionView(APIView):
                 "start_date": subscription.start_date,
                 "end_date": subscription.end_date,
                 "status": subscription.status,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+# -----------------------------------------------------------#
+# Payment List and Create
+# -----------------------------------------------------------#
+
+class PaymentListCreateView(generics.ListCreateAPIView):
+
+    serializer_class = PaymentSerializer
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_permissions(self):
+
+        if self.request.method == "POST":
+            return [IsPlatformOwner()]
+
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+
+        user = self.request.user
+
+        queryset = Payment.objects.select_related(
+            "retailer",
+            "subscription",
+            "verified_by",
+            "created_by",
+        ).order_by("-created_at")
+
+        # Platform Owner can view all payments.
+        if user.role == "PLATFORM_OWNER":
+            return queryset
+
+        # Retailer Admin can view only their retailer's payments.
+        if user.role == "RETAILER_ADMIN":
+
+            if user.retailer_id is None:
+                return queryset.none()
+
+            return queryset.filter(
+                retailer_id=user.retailer_id
+            )
+
+        return queryset.none()
+
+    def perform_create(self, serializer):
+
+        payment = serializer.save(
+            created_by=self.request.user
+        )
+
+        create_audit_log(
+            module=AuditLog.Module.PAYMENTS,
+            user=self.request.user,
+            action=AuditLog.Action.CREATE,
+            object_id=payment.id,
+            object_name=f"{payment.retailer.name} - Payment",
+            retailer=payment.retailer,
+            new_values={
+                "amount": str(payment.amount),
+                "payment_method": payment.payment_method,
+                "transaction_reference": payment.transaction_reference,
+                "payment_date": str(payment.payment_date),
+                "status": payment.status,
+            },
+            description="Manual payment recorded by Platform Owner.",
+        )
+
+# -----------------------------------------------------------#
+# Payment Detail
+# -----------------------------------------------------------#
+
+class PaymentDetailView(generics.RetrieveAPIView):
+
+    serializer_class = PaymentSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        user = self.request.user
+
+        queryset = Payment.objects.select_related(
+            "retailer",
+            "subscription",
+            "verified_by",
+            "created_by",
+        )
+
+        if user.role == "PLATFORM_OWNER":
+            return queryset
+
+        if user.role == "RETAILER_ADMIN":
+
+            if user.retailer_id is None:
+                return queryset.none()
+
+            return queryset.filter(
+                retailer_id=user.retailer_id
+            )
+
+        return queryset.none()
+
+# -----------------------------------------------------------#
+# Verify Payment
+# -----------------------------------------------------------#
+
+class PaymentVerifyView(APIView):
+
+    permission_classes = [IsPlatformOwner]
+
+    @transaction.atomic
+    def post(self, request, pk):
+
+        payment = Payment.objects.select_for_update().filter(
+            pk=pk
+        ).first()
+
+        if payment is None:
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if payment.status != Payment.Status.PENDING:
+            return Response(
+                {
+                    "error": (
+                        f"Payment is already {payment.status}. "
+                        "Only pending payments can be verified."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_values = {
+            "status": payment.status,
+        }
+
+        payment.status = Payment.Status.VERIFIED
+        payment.verified_by = request.user
+        payment.verified_at = timezone.now()
+
+        payment.save(
+            update_fields=[
+                "status",
+                "verified_by",
+                "verified_at",
+                "updated_at",
+            ]
+        )
+
+        create_audit_log(
+            module=AuditLog.Module.PAYMENTS,
+            user=request.user,
+            action=AuditLog.Action.UPDATE,
+            object_id=payment.id,
+            object_name=f"{payment.retailer.name} - Payment",
+            retailer=payment.retailer,
+            old_values=old_values,
+            new_values={
+                "status": payment.status,
+                "verified_by": request.user.username,
+                "verified_at": str(payment.verified_at),
+            },
+            description="Manual payment verified by Platform Owner.",
+        )
+
+        return Response(
+            {
+                "message": "Payment verified successfully.",
+                "payment_id": payment.id,
+                "status": payment.status,
+                "verified_by": request.user.username,
+                "verified_at": payment.verified_at,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+# -----------------------------------------------------------#
+# Reject Payment
+# -----------------------------------------------------------#
+
+class PaymentRejectView(APIView):
+
+    permission_classes = [IsPlatformOwner]
+
+    @transaction.atomic
+    def post(self, request, pk):
+
+        payment = Payment.objects.select_for_update().filter(
+            pk=pk
+        ).first()
+
+        if payment is None:
+            return Response(
+                {"error": "Payment not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if payment.status != Payment.Status.PENDING:
+            return Response(
+                {
+                    "error": (
+                        f"Payment is already {payment.status}. "
+                        "Only pending payments can be rejected."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rejection_reason = request.data.get(
+            "rejection_reason", ""
+        ).strip()
+
+        if not rejection_reason:
+            return Response(
+                {
+                    "rejection_reason": (
+                        "A rejection reason is required."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        old_values = {
+            "status": payment.status,
+        }
+
+        payment.status = Payment.Status.REJECTED
+        payment.rejection_reason = rejection_reason
+
+        payment.save(
+            update_fields=[
+                "status",
+                "rejection_reason",
+                "updated_at",
+            ]
+        )
+
+        create_audit_log(
+            module=AuditLog.Module.PAYMENTS,
+            user=request.user,
+            action=AuditLog.Action.UPDATE,
+            object_id=payment.id,
+            object_name=f"{payment.retailer.name} - Payment",
+            retailer=payment.retailer,
+            old_values=old_values,
+            new_values={
+                "status": payment.status,
+                "rejection_reason": rejection_reason,
+            },
+            description="Manual payment rejected by Platform Owner.",
+        )
+
+        return Response(
+            {
+                "message": "Payment rejected successfully.",
+                "payment_id": payment.id,
+                "status": payment.status,
+                "rejection_reason": payment.rejection_reason,
             },
             status=status.HTTP_200_OK,
         )

@@ -331,3 +331,143 @@ class SubscriptionHistory(models.Model):
         max_length=20,
         choices=Action.choices,
     )
+
+
+# -----------------------------------------------------------#
+# Payment Model
+# -----------------------------------------------------------#
+
+class Payment(models.Model):
+
+    # -----------------------------------------------------------#
+    # Payment Methods
+    # -----------------------------------------------------------#
+
+    class PaymentMethod(models.TextChoices):
+
+        UPI = "UPI", "UPI"
+
+        BANK_TRANSFER = "BANK_TRANSFER", "Bank Transfer"
+
+        CASH = "CASH", "Cash"
+
+    # -----------------------------------------------------------#
+    # Payment Status
+    # -----------------------------------------------------------#
+
+    class Status(models.TextChoices):
+
+        PENDING = "PENDING", "Pending Verification"
+
+        VERIFIED = "VERIFIED", "Verified"
+
+        REJECTED = "REJECTED", "Rejected"
+
+    # -----------------------------------------------------------#
+    # Retailer and Subscription
+    # -----------------------------------------------------------#
+
+    retailer = models.ForeignKey(
+        Retailer,
+        on_delete=models.PROTECT,
+        related_name="payments",
+    )
+
+    subscription = models.ForeignKey(
+        Subscription,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="payments",
+    )
+
+    # -----------------------------------------------------------#
+    # Payment Details
+    # -----------------------------------------------------------#
+
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
+
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+    )
+
+    transaction_reference = models.CharField(
+        max_length=255,
+        blank=True,
+    )
+
+    payment_date = models.DateField()
+
+    attachment = models.FileField(
+        upload_to="payment_proofs/",
+    )
+
+    # -----------------------------------------------------------#
+    # Payment Verification
+    # -----------------------------------------------------------#
+
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+
+    verified_by = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_payments",
+    )
+
+    verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    rejection_reason = models.TextField(
+        blank=True,
+    )
+
+    # -----------------------------------------------------------#
+    # Created By
+    # -----------------------------------------------------------#
+
+    created_by = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_payment_records",
+    )
+
+    # -----------------------------------------------------------#
+    # Additional Notes
+    # -----------------------------------------------------------#
+
+    notes = models.TextField(
+        blank=True,
+    )
+
+    # -----------------------------------------------------------#
+    # Timestamp
+    # -----------------------------------------------------------#
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    # -----------------------------------------------------------#
+    # String Representation
+    # -----------------------------------------------------------#
+
+    def __str__(self):
+        return f"{self.retailer} - {self.amount} - {self.status}"

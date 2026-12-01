@@ -5,7 +5,9 @@
 
 from rest_framework import serializers
 
-from .models import Plan, Subscription, SubscriptionHistory
+from .models import Plan, Subscription, SubscriptionHistory, Payment
+
+from django.utils import timezone
 
 
 #-----------------------------------------------------------#
@@ -358,3 +360,136 @@ class SubscriptionHistorySerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = fields
+
+
+#-----------------------------------------------------------#
+# Payment Management
+#-----------------------------------------------------------#
+
+class PaymentSerializer(serializers.ModelSerializer):
+
+    retailer_name = serializers.CharField(
+        source="retailer.name",
+        read_only=True,
+    )
+
+    subscription_id = serializers.IntegerField(
+        source="subscription.id",
+        read_only=True,
+        allow_null=True,
+    )
+
+    payment_method_display = serializers.CharField(
+        source="get_payment_method_display",
+        read_only=True,
+    )
+
+    status_display = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+
+    verified_by_username = serializers.CharField(
+        source="verified_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+
+    created_by_username = serializers.CharField(
+        source="created_by.username",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = Payment
+
+        fields = [
+            "id",
+            "retailer",
+            "retailer_name",
+            "subscription",
+            "subscription_id",
+            "amount",
+            "payment_method",
+            "payment_method_display",
+            "transaction_reference",
+            "payment_date",
+            "attachment",
+            "status",
+            "status_display",
+            "verified_by",
+            "verified_by_username",
+            "verified_at",
+            "rejection_reason",
+            "created_by",
+            "created_by_username",
+            "notes",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "status",
+            "verified_by",
+            "verified_at",
+            "rejection_reason",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    #-----------------------------------------------------------#
+    # Validate Payment Details
+    #-----------------------------------------------------------#
+
+    def validate(self, attrs):
+
+        amount = attrs.get("amount")
+
+        payment_method = attrs.get("payment_method")
+
+        transaction_reference = attrs.get(
+            "transaction_reference",
+            "",
+        )
+
+        payment_date = attrs.get("payment_date")
+
+        retailer = attrs.get("retailer")
+
+        subscription = attrs.get("subscription")
+
+        if amount is not None and amount <= 0:
+            raise serializers.ValidationError({
+                "amount": "Payment amount must be greater than zero."
+            })
+
+        if payment_method in [
+            Payment.PaymentMethod.UPI,
+            Payment.PaymentMethod.BANK_TRANSFER,
+        ]:
+            if not transaction_reference.strip():
+                raise serializers.ValidationError({
+                    "transaction_reference": (
+                        "Transaction reference is required "
+                        "for UPI and Bank Transfer payments."
+                    )
+                })
+
+        if payment_date and payment_date > timezone.localdate():
+            raise serializers.ValidationError({
+                "payment_date": "Payment date cannot be in the future."
+            })
+
+        if subscription is not None and retailer is not None:
+            if subscription.retailer_id != retailer.id:
+                raise serializers.ValidationError({
+                    "subscription": (
+                        "Selected subscription does not belong "
+                        "to the selected retailer."
+                    )
+                })
+
+        return attrs
