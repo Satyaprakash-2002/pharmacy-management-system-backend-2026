@@ -12,6 +12,7 @@ class AuditLog(models.Model):
         PAYMENTS = "PAYMENTS", "Payments"
         NOTIFICATIONS = "NOTIFICATIONS", "Notifications"
         MEDICINES = "MEDICINES", "Medicines"
+        INVENTORY = "INVENTORY", "Inventory"
         SALES = "SALES", "Sales"
         PURCHASES = "PURCHASES", "Purchases"
 

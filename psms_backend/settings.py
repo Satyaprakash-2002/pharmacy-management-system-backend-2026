@@ -56,7 +56,8 @@ INSTALLED_APPS = [
     'subscriptions',
     'notifications',
     'audit_logs',
-    'medicines'
+    'medicines',
+    'inventory'
 ]
 
 # Django REST Framework configuration
